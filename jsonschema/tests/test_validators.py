@@ -309,10 +309,26 @@ class TestCreateAndExtend(TestCase):
 
 
 class TestValidationErrorMessages(TestCase):
-    def message_for(self, instance, schema, *args, **kwargs):
-        cls = kwargs.pop("cls", validators._LATEST_VERSION)
+    from_202012 = (validators.Draft202012Validator,)
+    from_201909 = (validators.Draft201909Validator, *from_202012)
+    drafts_6_7 = (validators.Draft6Validator, validators.Draft7Validator)
+    from_6 = (*drafts_6_7, *from_201909)
+    from_4 = (validators.Draft4Validator, *from_6)
+    all_drafts = (validators.Draft3Validator, *from_4)
+    through_7 = all_drafts[:-2]
+    through_201909 = all_drafts[:-1]
+
+    def message_for(self, instance, schema, *, drafts=all_drafts, **kwargs):
+        message = self._message_for(drafts[-1], instance, schema, **kwargs)
+        for cls in drafts[:-1]:
+            with self.subTest(draft=cls.__name__):
+                actual = self._message_for(cls, instance, schema, **kwargs)
+                self.assertEqual(actual, message)
+        return message
+
+    def _message_for(self, cls, instance, schema, **kwargs):
         cls.check_schema(schema)
-        validator = cls(schema, *args, **kwargs)
+        validator = cls(schema, **kwargs)
         errors = list(validator.iter_errors(instance))
         self.assertTrue(errors, msg=f"No errors were raised for {instance!r}")
         self.assertEqual(
@@ -340,7 +356,7 @@ class TestValidationErrorMessages(TestCase):
         message = self.message_for(
             instance=1,
             schema=schema,
-            cls=validators.Draft3Validator,
+            drafts=(validators.Draft3Validator,),
         )
         self.assertEqual(message, "1 is not of type 'Foo'")
 
@@ -358,7 +374,7 @@ class TestValidationErrorMessages(TestCase):
         message = self.message_for(
             instance={"bar": 2},
             schema=schema,
-            cls=validators.Draft3Validator,
+            drafts=(validators.Draft3Validator,),
         )
         self.assertEqual(message, "'foo' is a dependency of 'bar'")
 
@@ -367,30 +383,20 @@ class TestValidationErrorMessages(TestCase):
         message = self.message_for(
             instance=1,
             schema={"type": [type]},
-            cls=validators.Draft3Validator,
+            drafts=(validators.Draft3Validator,),
         )
         self.assertEqual(
             message,
             "1 is not of type {'type': [{'minimum': 3}]}",
         )
 
-    def test_dependencies_list_draft3(self):
+    def test_dependencies_list(self):
         depend, on = "bar", "foo"
         schema = {"dependencies": {depend: [on]}}
         message = self.message_for(
             instance={"bar": 2},
             schema=schema,
-            cls=validators.Draft3Validator,
-        )
-        self.assertEqual(message, "'foo' is a dependency of 'bar'")
-
-    def test_dependencies_list_draft7(self):
-        depend, on = "bar", "foo"
-        schema = {"dependencies": {depend: [on]}}
-        message = self.message_for(
-            instance={"bar": 2},
-            schema=schema,
-            cls=validators.Draft7Validator,
+            drafts=self.through_7,
         )
         self.assertEqual(message, "'foo' is a dependency of 'bar'")
 
@@ -398,7 +404,7 @@ class TestValidationErrorMessages(TestCase):
         message = self.message_for(
             instance=[2],
             schema={"items": [], "additionalItems": False},
-            cls=validators.Draft3Validator,
+            drafts=(validators.Draft3Validator,),
         )
         self.assertIn("(2 was unexpected)", message)
 
@@ -406,7 +412,7 @@ class TestValidationErrorMessages(TestCase):
         message = self.message_for(
             instance=[1, 2, 3],
             schema={"items": [], "additionalItems": False},
-            cls=validators.Draft3Validator,
+            drafts=(validators.Draft3Validator,),
         )
         self.assertIn("(1, 2, 3 were unexpected)", message)
 
@@ -430,17 +436,18 @@ class TestValidationErrorMessages(TestCase):
     def test_const(self):
         schema = {"const": 12}
         message = self.message_for(
+            drafts=self.from_6,
             instance={"foo": "bar"},
             schema=schema,
         )
         self.assertIn("12 was expected", message)
 
-    def test_contains_draft_6(self):
+    def test_contains_drafts_6_and_7(self):
         schema = {"contains": {"const": 12}}
         message = self.message_for(
             instance=[2, {}, []],
             schema=schema,
-            cls=validators.Draft6Validator,
+            drafts=self.drafts_6_7,
         )
         self.assertEqual(
             message,
@@ -474,7 +481,6 @@ class TestValidationErrorMessages(TestCase):
         message = self.message_for(
             instance={"zebra": 123},
             schema=schema,
-            cls=validators.Draft4Validator,
         )
         self.assertEqual(
             message,
@@ -487,7 +493,6 @@ class TestValidationErrorMessages(TestCase):
         message = self.message_for(
             instance={"zebra": 123, "fish": 456},
             schema=schema,
-            cls=validators.Draft4Validator,
         )
         self.assertEqual(
             message,
@@ -501,6 +506,7 @@ class TestValidationErrorMessages(TestCase):
 
     def test_False_schema(self):
         message = self.message_for(
+            drafts=self.from_6,
             instance="something",
             schema=False,
         )
@@ -508,6 +514,7 @@ class TestValidationErrorMessages(TestCase):
 
     def test_multipleOf(self):
         message = self.message_for(
+            drafts=self.from_4,
             instance=3,
             schema={"multipleOf": 2},
         )
@@ -552,11 +559,16 @@ class TestValidationErrorMessages(TestCase):
         self.assertEqual(message, "'abc' is expected to be empty")
 
     def test_minProperties(self):
-        message = self.message_for(instance={}, schema={"minProperties": 2})
+        message = self.message_for(
+            drafts=self.from_4,
+            instance={},
+            schema={"minProperties": 2},
+        )
         self.assertEqual(message, "{} does not have enough properties")
 
     def test_maxProperties(self):
         message = self.message_for(
+            drafts=self.from_4,
             instance={"a": {}, "b": {}, "c": {}},
             schema={"maxProperties": 2},
         )
@@ -566,11 +578,16 @@ class TestValidationErrorMessages(TestCase):
         )
 
     def test_minProperties_1(self):
-        message = self.message_for(instance={}, schema={"minProperties": 1})
+        message = self.message_for(
+            drafts=self.from_4,
+            instance={},
+            schema={"minProperties": 1},
+        )
         self.assertEqual(message, "{} should be non-empty")
 
     def test_maxProperties_0(self):
         message = self.message_for(
+            drafts=self.from_4,
             instance={1: 2},
             schema={"maxProperties": 0},
         )
@@ -578,6 +595,7 @@ class TestValidationErrorMessages(TestCase):
 
     def test_prefixItems_with_items(self):
         message = self.message_for(
+            drafts=self.from_202012,
             instance=[1, 2, "foo"],
             schema={"items": False, "prefixItems": [{}, {}]},
         )
@@ -588,6 +606,7 @@ class TestValidationErrorMessages(TestCase):
 
     def test_prefixItems_with_multiple_extra_items(self):
         message = self.message_for(
+            drafts=self.from_202012,
             instance=[1, 2, "foo", 5],
             schema={"items": False, "prefixItems": [{}, {}]},
         )
@@ -605,6 +624,7 @@ class TestValidationErrorMessages(TestCase):
 
     def test_does_not_contain(self):
         message = self.message_for(
+            drafts=self.from_201909,
             instance=[],
             schema={"contains": {"type": "string"}},
         )
@@ -615,6 +635,7 @@ class TestValidationErrorMessages(TestCase):
 
     def test_contains_too_few(self):
         message = self.message_for(
+            drafts=self.from_201909,
             instance=["foo", 1],
             schema={"contains": {"type": "string"}, "minContains": 2},
         )
@@ -626,6 +647,7 @@ class TestValidationErrorMessages(TestCase):
 
     def test_contains_too_few_both_constrained(self):
         message = self.message_for(
+            drafts=self.from_201909,
             instance=["foo", 1],
             schema={
                 "contains": {"type": "string"},
@@ -641,6 +663,7 @@ class TestValidationErrorMessages(TestCase):
 
     def test_contains_too_many(self):
         message = self.message_for(
+            drafts=self.from_201909,
             instance=["foo", "bar", "baz"],
             schema={"contains": {"type": "string"}, "maxContains": 2},
         )
@@ -651,6 +674,7 @@ class TestValidationErrorMessages(TestCase):
 
     def test_contains_too_many_both_constrained(self):
         message = self.message_for(
+            drafts=self.from_201909,
             instance=["foo"] * 5,
             schema={
                 "contains": {"type": "string"},
@@ -665,6 +689,7 @@ class TestValidationErrorMessages(TestCase):
 
     def test_exclusiveMinimum(self):
         message = self.message_for(
+            drafts=self.from_6,
             instance=3,
             schema={"exclusiveMinimum": 5},
         )
@@ -674,37 +699,58 @@ class TestValidationErrorMessages(TestCase):
         )
 
     def test_exclusiveMaximum(self):
-        message = self.message_for(instance=3, schema={"exclusiveMaximum": 2})
+        message = self.message_for(
+            drafts=self.from_6,
+            instance=3,
+            schema={"exclusiveMaximum": 2},
+        )
         self.assertEqual(
             message,
             "3 is greater than or equal to the maximum of 2",
         )
 
     def test_required(self):
-        message = self.message_for(instance={}, schema={"required": ["foo"]})
+        message = self.message_for(
+            drafts=self.from_4,
+            instance={},
+            schema={"required": ["foo"]},
+        )
         self.assertEqual(message, "'foo' is a required property")
 
     def test_dependentRequired(self):
         message = self.message_for(
+            drafts=self.from_201909,
             instance={"foo": {}},
             schema={"dependentRequired": {"foo": ["bar"]}},
         )
         self.assertEqual(message, "'bar' is a dependency of 'foo'")
 
     def test_oneOf_matches_none(self):
-        message = self.message_for(instance={}, schema={"oneOf": [False]})
+        message = self.message_for(
+            drafts=self.from_6,
+            instance={},
+            schema={"oneOf": [False]},
+        )
         self.assertEqual(
             message,
             "{} is not valid under any of the given schemas",
         )
 
     def test_oneOf_matches_too_many(self):
-        message = self.message_for(instance={}, schema={"oneOf": [True, True]})
+        message = self.message_for(
+            drafts=self.from_6,
+            instance={},
+            schema={"oneOf": [True, True]},
+        )
         self.assertEqual(message, "{} is valid under each of True, True")
 
     def test_unevaluated_items(self):
         schema = {"type": "array", "unevaluatedItems": False}
-        message = self.message_for(instance=["foo", "bar"], schema=schema)
+        message = self.message_for(
+            drafts=self.from_201909,
+            instance=["foo", "bar"],
+            schema=schema,
+        )
         self.assertIn(
             message,
             "Unevaluated items are not allowed ('foo', 'bar' were unexpected)",
@@ -712,7 +758,11 @@ class TestValidationErrorMessages(TestCase):
 
     def test_unevaluated_items_on_invalid_type(self):
         schema = {"type": "array", "unevaluatedItems": False}
-        message = self.message_for(instance="foo", schema=schema)
+        message = self.message_for(
+            drafts=self.from_201909,
+            instance="foo",
+            schema=schema,
+        )
         self.assertEqual(message, "'foo' is not of type 'array'")
 
     def test_unevaluated_properties_invalid_against_subschema(self):
@@ -721,6 +771,7 @@ class TestValidationErrorMessages(TestCase):
             "unevaluatedProperties": {"const": 12},
         }
         message = self.message_for(
+            drafts=self.from_201909,
             instance={
                 "foo": "foo",
                 "bar": "bar",
@@ -737,6 +788,7 @@ class TestValidationErrorMessages(TestCase):
     def test_unevaluated_properties_disallowed(self):
         schema = {"type": "object", "unevaluatedProperties": False}
         message = self.message_for(
+            drafts=self.from_201909,
             instance={
                 "foo": "foo",
                 "bar": "bar",
@@ -751,12 +803,17 @@ class TestValidationErrorMessages(TestCase):
 
     def test_unevaluated_properties_on_invalid_type(self):
         schema = {"type": "object", "unevaluatedProperties": False}
-        message = self.message_for(instance="foo", schema=schema)
+        message = self.message_for(
+            drafts=self.from_201909,
+            instance="foo",
+            schema=schema,
+        )
         self.assertEqual(message, "'foo' is not of type 'object'")
 
     def test_single_item(self):
         schema = {"prefixItems": [{}], "items": False}
         message = self.message_for(
+            drafts=self.from_202012,
             instance=["foo", "bar", "baz"],
             schema=schema,
         )
@@ -770,7 +827,7 @@ class TestValidationErrorMessages(TestCase):
         message = self.message_for(
             instance=["foo", "bar", 37],
             schema=schema,
-            cls=validators.Draft7Validator,
+            drafts=self.through_201909,
         )
         self.assertEqual(
             message,
@@ -780,6 +837,7 @@ class TestValidationErrorMessages(TestCase):
     def test_heterogeneous_items_prefixItems(self):
         schema = {"prefixItems": [{}], "items": False}
         message = self.message_for(
+            drafts=self.from_202012,
             instance=["foo", "bar", 37],
             schema=schema,
         )
@@ -791,6 +849,7 @@ class TestValidationErrorMessages(TestCase):
     def test_heterogeneous_unevaluatedItems_prefixItems(self):
         schema = {"prefixItems": [{}], "unevaluatedItems": False}
         message = self.message_for(
+            drafts=self.from_202012,
             instance=["foo", "bar", 37],
             schema=schema,
         )
@@ -819,6 +878,7 @@ class TestValidationErrorMessages(TestCase):
         """
         schema = {"properties": {"foo": {}}, "unevaluatedProperties": False}
         message = self.message_for(
+            drafts=self.from_201909,
             instance={"foo": {}, "a": "baz", 37: 12},
             schema=schema,
         )
